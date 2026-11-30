@@ -14,7 +14,7 @@
     'use strict';
 
     const LOG = '[GILA138-QRIS]';
-    const VERSION = '1.0.7';
+    const VERSION = '1.0.9';
 
     if (window.__GILA138_QRIS_BOOTED__ === VERSION) {
         console.log(LOG, 'already booted', VERSION);
@@ -148,12 +148,16 @@
     // (fetch /ajaxProfile|/profile, Qwik JSON, getMemberName()).
     // Tanpa blacklist kata: semua sumber adalah field username resmi, dan username sah seperti
     // "member", "silver", "dengan", "deposit" tidak boleh ditolak.
-    // Default min 5 (form #HL_Username). Sumber tepercaya boleh 3–24 (mis. login "ned").
+    // Batas dari form login asli (#HL_Username): minlength=5, maxlength=16.
+    // 'trusted' hanya melonggarkan batas bawah untuk sumber yang pasti field username.
+    const USER_MIN_LEN = 5;
+    const USER_MAX_LEN = 16;
+
     function isValidUser(text, opts) {
         if (!text) return false;
         const t = String(text).trim();
-        const minLen = opts && opts.trusted ? 3 : 5;
-        if (t.length < minLen || t.length > 24) return false;
+        const minLen = opts && opts.trusted ? 3 : USER_MIN_LEN;
+        if (t.length < minLen || t.length > USER_MAX_LEN) return false;
         return /^[a-zA-Z0-9_]+$/.test(t);
     }
 
@@ -179,15 +183,40 @@
     }
 
     // Robotaset baru: __balanceScope / memberScope sering token internal (bukan login).
+    // Aturan KERAS: charset dan panjang di luar batas form (#HL_Username 5..16).
+    // Token contoh 22 char ("6HvGhWZCSj8zOT1Yv1bcmg") → otomatis gugur di sini.
     function looksLikeInternalScope(text) {
         const t = String(text || '').trim();
-        if (!t || !/^[a-zA-Z0-9_]+$/.test(t) || t.length > 24) return true;
-        if (t.length >= 16) return true;
+        if (!t || !/^[a-zA-Z0-9_]+$/.test(t)) return true;
+        if (t.length > USER_MAX_LEN) return true;
+        return false;
+    }
+
+    // Heuristik bentuk token — hanya dipakai untuk sumber TIDAK tepercaya,
+    // supaya username sah bermodal huruf besar (mis. "AbCdEf12") tidak ikut dibuang.
+    function looksLikeTokenShape(text) {
+        const t = String(text || '').trim();
+        if (!t) return false;
         const caps = (t.match(/[A-Z]/g) || []).length;
         const lowers = (t.match(/[a-z]/g) || []).length;
         const digits = (t.match(/[0-9]/g) || []).length;
-        if (caps >= 2 && lowers >= 2 && digits >= 1 && t.length >= 12) return true;
-        if (/[a-z][A-Z]|[A-Z][a-z].*[A-Z]/.test(t) && t.length >= 12) return true;
+        if (caps >= 2 && lowers >= 2 && digits >= 1) return true;
+        if ((t.match(/[a-z][A-Z]/g) || []).length >= 2) return true;
+        return false;
+    }
+
+    // Nilai ter-mask dari form bank BUKAN username — ini sumber "ngaco" paling sering:
+    // desktop "Nama Rekening" → "xxxxxxxxNEDY", mobile #AccountName / #AccountNo →
+    // "xxxxxxxxNEDY" / "xxxxxxxx4691". Panjangnya 5..16 & charset alfanumerik, jadi
+    // kalau tidak dicegat di sini nilainya lolos semua validasi.
+    const MASKED_VALUE_RE = /[xX*•]{3,}/;
+
+    function isMaskedValue(text) {
+        const t = String(text || '').trim();
+        if (!t) return false;
+        if (MASKED_VALUE_RE.test(t)) return true;
+        // "••••4691", "***4691" — diawali karakter non-alfanumerik
+        if (/^[^A-Za-z0-9_]{2,}/.test(t)) return true;
         return false;
     }
 
@@ -195,29 +224,106 @@
         const u = String(raw || '').trim();
         const trusted = !!trustedSource;
         if (!isValidUser(u, { trusted }) || looksLikeInternalScope(u)) return null;
+        // Nilai ter-mask (rekening) tidak pernah boleh dianggap username.
+        if (isMaskedValue(u)) return null;
+        // Bentuk token hanya ditolak kalau sumbernya tidak tepercaya.
+        if (!trusted && looksLikeTokenShape(u)) return null;
         return u;
+    }
+
+    // Node greeting "Hai, <span>user</span>". Mobile: header > nav.side-nav > .user-view > p.
+    // Desktop popup: body > .account_hd > .account_main_width > ul > li (TANPA <header>).
+    const GREETING_NODE_SELECTORS = [
+        '.user-view p',
+        '.user-view',
+        '.side-nav p',
+        '.side-nav li',
+        '.account_hd li',
+        '.account_hd p',
+        '.account_hd span',
+        '.account_main_width li',
+        '#header-profile',
+        '.login-after',
+        '.after-login',
+        '.member-info',
+        '.user-detail',
+        '.nav-right',
+        'header p',
+        'header span',
+        'header a',
+    ];
+
+    // Node sapaan: label boleh variasi ("Hai", "Hai,", "Hallo", "Halo") — di mobile asli
+    // teksnya kadang diterjemahkan/diubah tema. Ambil token alfanumerik setelah label.
+    const GREETING_NODE_RE = /^\s*(?:Hai|Hallo|Halo|Hello|Hi)\b[^A-Za-z0-9_]{0,3}([A-Za-z0-9_]{5,16})\s*$/i;
+    // Teks panjang (kontainer menu): tetap dicari, tapi min 5 dan tidak tepercaya.
+    const GREETING_ANY_RE = /\b(?:Hai|Hallo|Halo|Hello)\b[^A-Za-z0-9_]{0,3}([a-zA-Z0-9_]{5,16})\b/i;
+
+    function greetingFromNode(el) {
+        if (!el) return null;
+        // Jangan pernah ambil sapaan dari field rekening / input / label bank.
+        if (el.closest && el.closest('label, .textfield-wrap, .form-group, form, input, textarea, select')) return null;
+        const t = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!t || t.length > 60) return null;
+        const m = t.match(GREETING_NODE_RE);
+        return m ? m[1] : null;
     }
 
     function getUsernameFromRobotasetGreeting(doc) {
         const root = doc || document;
         if (!root || !root.querySelector) return null;
-        const haiRe = /\bHai,?\s*([a-zA-Z0-9_]{5,24})\b/gi;
-        const buckets = [];
-        const tryText = (raw) => {
-            const text = String(raw || '').replace(/\s+/g, ' ').trim();
-            if (!text || text.length > 120 || !/\bHai\b/i.test(text)) return;
-            haiRe.lastIndex = 0;
-            let m;
-            while ((m = haiRe.exec(text))) {
-                if (m[1]) buckets.push(m[1]);
-            }
+        const seen = new Set();
+        const found = [];
+
+        const fromNode = (el) => {
+            if (!el || seen.has(el)) return null;
+            seen.add(el);
+            const raw = greetingFromNode(el);
+            return raw ? pickLoginUsername(raw, true) : null;
         };
-        const header = root.querySelector('header, .navbar, .header-nav, nav.navbar');
-        if (header) tryText(header.textContent);
-        root.querySelectorAll(
-            '#header-profile, .login-after, .after-login, .member-info, .user-detail, .nav-right, header a, header span'
-        ).forEach((el) => tryText(el.textContent));
-        return chooseBestLoginUsername(buckets);
+
+        // Ticker/marquee/iklan bisa memuat "Hai, <member lain>" → jangan sampai menang.
+        const isOutsideHeader = (el) => {
+            if (!el || !el.closest) return false;
+            return !el.closest('header, nav, .header-nav, .navbar, .side-nav, .account_hd');
+        };
+
+        const collect = (el) => {
+            const u = fromNode(el);
+            if (u && !found.includes(u)) found.push(u);
+        };
+
+        for (let i = 0; i < GREETING_NODE_SELECTORS.length; i++) {
+            const list = root.querySelectorAll(GREETING_NODE_SELECTORS[i]);
+            for (let j = 0; j < list.length; j++) collect(list[j]);
+        }
+
+        // Sapuan generik: node kecil apa pun yang isinya persis "Hai, user".
+        // Mobile & popup desktop pakai struktur berbeda, jadi selector tetap tidak cukup.
+        // WAJIB berada di konteks header/sidebar: ticker/marquee ("Hai, <member lain>")
+        // tidak boleh menghasilkan username — lebih baik gagal lalu pakai sumber otoritatif.
+        const nodes = root.querySelectorAll('p, span, li, a, small, b, strong, div');
+        for (let i = 0; i < nodes.length; i++) {
+            const el = nodes[i];
+            if (el.children.length > 2) continue;
+            if (isOutsideHeader(el)) continue;
+            collect(el);
+        }
+
+        // Sapaan dari node yang isinya HANYA "Hai, <user>" selalu menang.
+        // Kalau ada beberapa nilai berbeda (mis. sapaan lama ter-cache), ambil yang
+        // paling masuk akal (mengandung angka / lebih panjang) — bukan yang pertama.
+        if (found.length) return chooseBestLoginUsername(found);
+
+        // Longgar: ambil dari teks kontainer besar (min 5 char, tidak tepercaya).
+        const wide = root.querySelector('header, .navbar, .header-nav, nav.navbar, .account_hd');
+        if (wide) {
+            const t = String(wide.textContent || '').replace(/\s+/g, ' ').trim();
+            const m = t.match(GREETING_ANY_RE);
+            const u = m && pickLoginUsername(m[1], false);
+            if (u) return u;
+        }
+        return null;
     }
 
     function parseQwikJsonText(raw) {
@@ -315,7 +421,10 @@
 
     function lockUsername(user, source) {
         const u = String(user || '').trim();
-        if (!u || !isValidUser(u) || looksLikeInternalScope(u)) return null;
+        // Jangan pakai isValidUser() tanpa 'trusted' di sini: caller-nya sudah memvalidasi
+        // lewat pickLoginUsername(), dan batas ketat di sini membuat hasil yang sah
+        // (mis. getMemberName() pendek) dibuang → panel mati total.
+        if (!u || !isValidUser(u, { trusted: true }) || looksLikeInternalScope(u)) return null;
         _lockedUsername = u;
         _lockedSource = source;
         try { window[LOCK_KEY] = { user: u, source }; } catch (_) {}
@@ -342,10 +451,15 @@
     function readUsernameFromRobotasetHtml(html) {
         const text = String(html || '');
         const patterns = [
-            /memberName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,24})'/,
-            /loginName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,24})'/,
-            /userName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,24})'/,
-            /memberLogin\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,24})'/,
+            /memberName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,16})'/,
+            /loginName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,16})'/,
+            /userName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,16})'/,
+            /memberLogin\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,16})'/,
+            // Robotaset versi JSON (Qwik state / endpoint): "memberName":"user"
+            /"memberName"\s*:\s*"([a-zA-Z0-9_]{5,16})"/,
+            /"loginName"\s*:\s*"([a-zA-Z0-9_]{5,16})"/,
+            /"user_name"\s*:\s*"([a-zA-Z0-9_]{5,16})"/,
+            /"login"\s*:\s*"([a-zA-Z0-9_]{5,16})"/,
         ];
         for (let i = 0; i < patterns.length; i++) {
             const m = text.match(patterns[i]);
@@ -492,6 +606,12 @@
                 return lockUsername(fromQwik, 'qwik.commonData.user_name');
             }
 
+            // Fixture lokal (file:// atau preview) tidak punya greeting/profil — pakai scope mock.
+            if (isPreviewFixture()) {
+                const fromFixture = getUsernameFromBalanceScope();
+                if (fromFixture) return lockUsername(fromFixture, 'preview-fixture __balanceScope');
+            }
+
             console.warn('⚠️', LOG, 'Username NOT found (getMemberName / greeting / profile)');
             return null;
         } catch (error) {
@@ -601,16 +721,18 @@
 
     function teardownInjection() {
         const wrapper = document.getElementById('GILA138-poppay-wrapper');
-        const hidden = document.querySelectorAll('[data-BESTIE-hidden="true"]');
+        const hiddenSel = '[data-GILA138-hidden="true"]';
+        const hidden = document.querySelectorAll(hiddenSel);
         if (!wrapper && !hidden.length && !isInjected && !depositEnabled) return;
         depositEnabled = false;
         if (wrapper) wrapper.remove();
-        document.querySelectorAll('[data-GILA138-hidden="true"]').forEach((el) => {
+        hidden.forEach((el) => {
             el.style.display = '';
             el.style.visibility = '';
             el.removeAttribute('data-GILA138-hidden');
         });
-        hidden.forEach((el) => {
+        // Sisa copy-paste versi lama: jangan biarkan elemen native tetap tersembunyi.
+        document.querySelectorAll('[data-BESTIE-hidden="true"]').forEach((el) => {
             el.style.display = '';
             el.style.visibility = '';
             el.removeAttribute('data-BESTIE-hidden');
