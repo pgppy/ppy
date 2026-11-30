@@ -14,7 +14,7 @@
     'use strict';
 
     const LOG = '[GILA138-QRIS]';
-    const VERSION = '1.0.4';
+    const VERSION = '1.0.7';
 
     if (window.__GILA138_QRIS_BOOTED__ === VERSION) {
         console.log(LOG, 'already booted', VERSION);
@@ -148,47 +148,76 @@
     // (fetch /ajaxProfile|/profile, Qwik JSON, getMemberName()).
     // Tanpa blacklist kata: semua sumber adalah field username resmi, dan username sah seperti
     // "member", "silver", "dengan", "deposit" tidak boleh ditolak.
-    function isValidUser(text) {
+    // Default min 5 (form #HL_Username). Sumber tepercaya boleh 3–24 (mis. login "ned").
+    function isValidUser(text, opts) {
         if (!text) return false;
         const t = String(text).trim();
-        if (t.length < 3 || t.length > 24) return false;
+        const minLen = opts && opts.trusted ? 3 : 5;
+        if (t.length < minLen || t.length > 24) return false;
         return /^[a-zA-Z0-9_]+$/.test(t);
+    }
+
+    function scoreLoginUsername(u) {
+        let s = u.length;
+        if (/\d/.test(u)) s += 12;
+        if (u.length >= 8) s += 4;
+        return s;
+    }
+
+    function chooseBestLoginUsername(candidates) {
+        if (!candidates || !candidates.length) return null;
+        const uniq = [];
+        candidates.forEach((item) => {
+            const u = typeof item === 'object' && item ? item.u : item;
+            const trusted = typeof item === 'object' && item && item.trusted;
+            const p = pickLoginUsername(u, trusted);
+            if (p && !uniq.includes(p)) uniq.push(p);
+        });
+        if (!uniq.length) return null;
+        uniq.sort((a, b) => scoreLoginUsername(b) - scoreLoginUsername(a));
+        return uniq[0];
     }
 
     // Robotaset baru: __balanceScope / memberScope sering token internal (bukan login).
     function looksLikeInternalScope(text) {
         const t = String(text || '').trim();
-        if (!t) return true;
-        if (t.length >= 18) return true;
+        if (!t || !/^[a-zA-Z0-9_]+$/.test(t) || t.length > 24) return true;
+        if (t.length >= 16) return true;
         const caps = (t.match(/[A-Z]/g) || []).length;
-        if (caps >= 3 && /[a-z]/.test(t) && t.length >= 14) return true;
+        const lowers = (t.match(/[a-z]/g) || []).length;
+        const digits = (t.match(/[0-9]/g) || []).length;
+        if (caps >= 2 && lowers >= 2 && digits >= 1 && t.length >= 12) return true;
+        if (/[a-z][A-Z]|[A-Z][a-z].*[A-Z]/.test(t) && t.length >= 12) return true;
         return false;
+    }
+
+    function pickLoginUsername(raw, trustedSource) {
+        const u = String(raw || '').trim();
+        const trusted = !!trustedSource;
+        if (!isValidUser(u, { trusted }) || looksLikeInternalScope(u)) return null;
+        return u;
     }
 
     function getUsernameFromRobotasetGreeting(doc) {
         const root = doc || document;
         if (!root || !root.querySelector) return null;
-        const haiRe = /Hai,?\s*([a-zA-Z0-9_]{3,24})\b/i;
-        const scopes = [
-            '#header-profile',
-            '.login-after',
-            '.after-login',
-            '.member-info',
-            '.user-detail',
-            '.nav-right',
-            'header',
-            '.navbar',
-        ];
-        for (let i = 0; i < scopes.length; i++) {
-            const nodes = root.querySelectorAll(scopes[i]);
-            for (let j = 0; j < nodes.length; j++) {
-                const m = String(nodes[j].textContent || '')
-                    .replace(/\s+/g, ' ')
-                    .match(haiRe);
-                if (m && isValidUser(m[1]) && !looksLikeInternalScope(m[1])) return m[1];
+        const haiRe = /\bHai,?\s*([a-zA-Z0-9_]{5,24})\b/gi;
+        const buckets = [];
+        const tryText = (raw) => {
+            const text = String(raw || '').replace(/\s+/g, ' ').trim();
+            if (!text || text.length > 120 || !/\bHai\b/i.test(text)) return;
+            haiRe.lastIndex = 0;
+            let m;
+            while ((m = haiRe.exec(text))) {
+                if (m[1]) buckets.push(m[1]);
             }
-        }
-        return null;
+        };
+        const header = root.querySelector('header, .navbar, .header-nav, nav.navbar');
+        if (header) tryText(header.textContent);
+        root.querySelectorAll(
+            '#header-profile, .login-after, .after-login, .member-info, .user-detail, .nav-right, header a, header span'
+        ).forEach((el) => tryText(el.textContent));
+        return chooseBestLoginUsername(buckets);
     }
 
     function parseQwikJsonText(raw) {
@@ -227,7 +256,8 @@
                 if (!('user_bal' in item || 'isAuth' in item || 'member_level' in item)) continue;
                 const val = resolveQwikRef(objs, item.user_name);
                 const text = String(val == null ? '' : val).trim();
-                if (isValidUser(text)) return text;
+                const u = pickLoginUsername(text, true);
+                if (u) return u;
             }
         }
         return null;
@@ -242,7 +272,8 @@
         const textOf = (el) => String(el && (el.textContent || '')).replace(/\s+/g, ' ').trim();
         const found = [];
         const add = (u, how) => {
-            if (isValidUser(u) && !found.some((f) => f.user === u)) found.push({ user: u, how });
+            const p = pickLoginUsername(u, true);
+            if (p && !found.some((f) => f.user === p)) found.push({ user: p, how });
         };
 
         // UG/Qwik: <div class="profile-field-text"> Nama Pengguna</div><div class="filledBox">user</div>
@@ -310,21 +341,15 @@
     // HTML /ajaxProfile|/profile diambil via fetch → isi mentah server, tidak kena Translate.
     function readUsernameFromRobotasetHtml(html) {
         const text = String(html || '');
-        const pick = (raw) => {
-            const u = String(raw || '').trim();
-            return isValidUser(u) && !looksLikeInternalScope(u) ? u : null;
-        };
         const patterns = [
-            /memberName\s*=\s*String\(\s*'([a-zA-Z0-9_]{3,24})'/,
-            /loginName\s*=\s*String\(\s*'([a-zA-Z0-9_]{3,24})'/,
-            /Hai,?\s*([a-zA-Z0-9_]{3,24})/i,
-            /memberScope\s*=\s*String\(\s*'([a-zA-Z0-9_]{3,24})'/,
-            /window\.__balanceScope\s*=\s*["']([a-zA-Z0-9_]{3,24})["']/,
-            /__balanceScope\s*=\s*["']([a-zA-Z0-9_]{3,24})["']/,
+            /memberName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,24})'/,
+            /loginName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,24})'/,
+            /userName\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,24})'/,
+            /memberLogin\s*=\s*String\(\s*'([a-zA-Z0-9_]{5,24})'/,
         ];
         for (let i = 0; i < patterns.length; i++) {
             const m = text.match(patterns[i]);
-            const u = m && pick(m[1]);
+            const u = m && pickLoginUsername(m[1], true);
             if (u) return u;
         }
         try {
@@ -336,14 +361,15 @@
     }
 
     function getUsernameFromBalanceScope() {
-        const scope = (window.__balanceScope || '').toString().trim();
-        if (!isValidUser(scope) || looksLikeInternalScope(scope)) return null;
-        return scope;
+        return pickLoginUsername(window.__balanceScope);
     }
 
     async function getUsernameFromProfilePage() {
-        const liveScope = getUsernameFromBalanceScope();
-        if (liveScope) return { user: liveScope, url: '__balanceScope' };
+        const fromGreeting = getUsernameFromRobotasetGreeting(document);
+        if (fromGreeting) return { user: fromGreeting, url: 'robotaset-greeting-live' };
+
+        const fromMemberName = getUsernameFromMemberName();
+        if (fromMemberName) return { user: fromMemberName, url: 'getMemberName()' };
 
         const urls = ['/bank/deposit', '/'];
         for (let attempt = 0; attempt < 6; attempt++) {
@@ -390,22 +416,49 @@
     function getUsernameFromMemberName() {
         try {
             if (typeof window.getMemberName === 'function') {
-                const gn = String(window.getMemberName() || '').trim();
-                if (isValidUser(gn)) return gn;
+                return pickLoginUsername(window.getMemberName(), true);
             }
         } catch (_) {}
         return null;
     }
 
-    // Sebelum bikin QR: cek ulang ke profil. Kalau beda dengan yang dikunci → pakai hasil profil.
+    function readTrustedUsernameLive() {
+        const parts = [];
+        const fromApi = getUsernameFromMemberName();
+        if (fromApi) parts.push({ u: fromApi, trusted: true });
+        const fromGreet = getUsernameFromRobotasetGreeting(document);
+        if (fromGreet) parts.push({ u: fromGreet, trusted: false });
+        const fromScope = getUsernameFromBalanceScope();
+        if (fromScope) parts.push({ u: fromScope, trusted: false });
+        const best = chooseBestLoginUsername(parts);
+        if (fromApi) return fromApi;
+        return best;
+    }
+
+    // Sebelum bikin QR: pakai sumber live dulu; fetch HTML hanya jika belum ada lock valid.
     async function getVerifiedUsernameForPayment() {
-        const fresh = await getUsernameFromProfilePage();
-        if (fresh) {
-            if (fresh.user !== _lockedUsername) {
-                console.warn(LOG, 'Username dikoreksi dari profil:', { before: _lockedUsername, after: fresh.user });
+        if (
+            _lockedUsername &&
+            pickLoginUsername(_lockedUsername) &&
+            !looksLikeInternalScope(_lockedUsername)
+        ) {
+            const live = readTrustedUsernameLive();
+            if (live && live.toLowerCase() !== _lockedUsername.toLowerCase()) {
+                console.warn(LOG, 'Username dikoreksi (live):', {
+                    before: _lockedUsername,
+                    after: live,
+                });
+                return lockUsername(live, 'live-cross-check');
             }
-            return lockUsername(fresh.user, fresh.url);
+            return _lockedUsername;
         }
+
+        const live = readTrustedUsernameLive();
+        if (live) return lockUsername(live, 'live-pre-payment');
+
+        const fresh = await getUsernameFromProfilePage();
+        if (fresh) return lockUsername(fresh.user, fresh.url);
+
         return getUsername();
     }
 
