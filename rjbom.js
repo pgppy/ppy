@@ -566,11 +566,15 @@
         return /\/account\/deposit\/?$/i.test(location.pathname || '');
     }
 
-    function findStableContainerQuiet() {
-        if (!isDepositPage()) return null;
+    function rajaBomDepositRoot() {
         return document.getElementById('methods-form-container') ||
             document.querySelector('.deposit .content-form') ||
             null;
+    }
+
+    function findStableContainerQuiet() {
+        if (!isDepositPage()) return null;
+        return rajaBomDepositRoot();
     }
 
     function ensureReopenCard(parent) {
@@ -697,7 +701,13 @@
     function findStableContainer() {
         console.log('[UG-QRIS] 🔍 Finding stable container...');
 
-        // Strategy 1: Find by ID "pay-methods"
+        const rajaRoot = rajaBomDepositRoot();
+        if (rajaRoot) {
+            console.log('✅ [UG-QRIS] Found stable container: #methods-form-container / .content-form');
+            return rajaRoot;
+        }
+
+        // Strategy 1: Find by ID "pay-methods" (legacy UG / Lautspin)
         const payMethods = document.getElementById('pay-methods');
         if (payMethods) {
             console.log('✅ [UG-QRIS] Found stable container: #pay-methods');
@@ -1975,14 +1985,18 @@
         // NEW: Check for stable container instead of QRIS element
         const stableContainer = findStableContainer();
 
-        if (stableContainer || retryCount >= CONFIG.MAX_RETRIES) {
-            console.log('✅ [UG-QRIS] Ready to start - stable container found or max retries reached');
+        if (stableContainer) {
+            console.log('✅ [UG-QRIS] Ready to start - stable container found');
             await startPersistentInjection();
-        } else {
+            return;
+        }
+        if (retryCount < CONFIG.MAX_RETRIES) {
             retryCount++;
             console.log(`🔄 [UG-QRIS] Waiting for stable container... (${retryCount}/${CONFIG.MAX_RETRIES})`);
             setTimeout(tryStart, CONFIG.RETRY_DELAY);
+            return;
         }
+        console.error('❌ [UG-QRIS] Stable container not found after max retries — inject dibatalkan');
     }
 
     // Start
