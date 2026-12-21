@@ -1,6 +1,6 @@
 // ============================================================================
 // UG QRIS POPPAY — rjbom.js / rjbomv3.js (RajaBOM / mp.rajabm-olympus.online)
-// Basis lspin v6.3.0 — popup tengah; tema #471525 / #FDBB2C; username profil only
+// Basis samurai/ketupat inline — .deposit .methods_form; tema money site #471525 / #FDBB2C; username profil only
 // Embed: <script src=".../rjbom.js?store_key=sk_xxx&min_depo=10000&max_depo=10000000&buttons=..."></script>
 // Health: payment-health-v2 fail-closed (+ cek ulang sebelum QR)
 // ============================================================================
@@ -14,7 +14,7 @@
     }
     window.__UG_RJBOM_BOOTED__ = true;
 
-    console.log('🚀 [UG-QRIS-POPPAY] Starting rjbom v3.1.0 (username via profile like pglain)...');
+    console.log('🚀 [UG-QRIS-POPPAY] Starting rjbom v3.2.0 (inline deposit, tema money site)...');
 
     // ========================================================================
     // Global Amount Setter (Direct onclick - accessible from HTML)
@@ -532,35 +532,6 @@
         }
     }
 
-    // ========================================================================
-    // Popup: buka otomatis sekali per kunjungan halaman deposit; setelah ditutup pemain,
-    // tetap tertutup (bisa dibuka lagi dari kartu "QRIS Instant" di daftar metode deposit).
-    // ========================================================================
-    let popupDismissed = false;
-
-    function setPageScrollLock(on) {
-        document.documentElement.classList.toggle('ug-scroll-lock', !!on);
-    }
-
-    function openPopup() {
-        const wrapper = document.getElementById('ug-poppay-wrapper');
-        if (!wrapper) return;
-        popupDismissed = false;
-        wrapper.setAttribute('data-ug-open', '1');
-        setPageScrollLock(true);
-    }
-
-    function closePopup() {
-        const wrapper = document.getElementById('ug-poppay-wrapper');
-        popupDismissed = true;
-        if (wrapper) wrapper.setAttribute('data-ug-open', '0');
-        setPageScrollLock(false);
-    }
-
-    document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && document.querySelector('#ug-poppay-wrapper[data-ug-open="1"]')) closePopup();
-    });
-
 // Halaman deposit RajaBOM: desktop #methods-form-container, mobile .deposit .content-form.
     function isDepositPage() {
         return /\/account\/deposit\/?$/i.test(location.pathname || '');
@@ -572,61 +543,48 @@
             null;
     }
 
+    function getDepositMethodsForm() {
+        const root = rajaBomDepositRoot();
+        if (root) {
+            if (root.classList && root.classList.contains('methods_form')) return root;
+            const inner = root.querySelector('.methods_form');
+            if (inner) return inner;
+        }
+        return document.querySelector('.deposit .content-form .methods_form, .deposit .methods_form');
+    }
+
     function findStableContainerQuiet() {
         if (!isDepositPage()) return null;
-        return rajaBomDepositRoot();
+        return getDepositMethodsForm();
     }
 
-    function ensureReopenCard(parent) {
-        if (!parent || document.getElementById('ug-poppay-reopen')) return;
-        const card = document.createElement('div');
-        card.id = 'ug-poppay-reopen';
-        card.setAttribute('data-ug-persistent', 'true');
-        card.setAttribute('role', 'button');
-        card.setAttribute('tabindex', '0');
-        card.innerHTML = `
-            <div class="ug-reopen-text">
-                <strong>💳 QRIS Instant</strong>
-            </div>
-            <span class="ug-reopen-btn">Buka</span>
-        `;
-        applyInjectTheme(card);
-        card.addEventListener('click', function (e) {
-            e.preventDefault();
-            e.stopPropagation();
-            openPopup();
-        });
-        card.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPopup(); }
-        });
-        let insertAfter = null;
-        const headings = parent.querySelectorAll('h3, h2, h4');
-        for (const heading of headings) {
-            const text = heading.textContent.trim().toLowerCase();
-            if (text.includes('metode deposit') || text.includes('proses otomatis')) {
-                insertAfter = heading;
-                break;
-            }
+    function insertWrapper(parent, wrapper) {
+        let target = parent;
+        if (target && !(target.classList && target.classList.contains('methods_form'))) {
+            const mf = target.querySelector && target.querySelector('.methods_form');
+            if (mf) target = mf;
+        }
+        if (!target || !target.closest || !target.closest('.deposit')) {
+            console.warn('⚠️ [UG-QRIS] insert dibatalkan — hanya di dalam .deposit .methods_form');
+            return false;
         }
         try {
-            if (insertAfter) insertAfter.parentNode.insertBefore(card, insertAfter.nextSibling);
-            else parent.insertBefore(card, parent.firstChild);
-        } catch (_) {
-            try { parent.appendChild(card); } catch (_) {}
+            target.insertBefore(wrapper, target.firstChild);
+            return true;
+        } catch (err) {
+            console.error('❌ [UG-QRIS] insert failed:', err);
+            return false;
         }
     }
 
-    // Pemain pindah dari halaman deposit (SPA) → popup tidak boleh ikut muncul di halaman lain.
+    // Pemain pindah dari halaman deposit (SPA) → form inject tidak boleh ikut ke halaman lain.
     function removePopupOffDepositPage() {
-        if (!document.getElementById('ug-poppay-wrapper') || findStableContainerQuiet()) return false;
+        const wrap = document.getElementById('ug-poppay-wrapper');
+        if (!wrap) return false;
+        if (isDepositPage() && wrap.closest('.deposit .methods_form')) return false;
         isInjected = false;
-        popupDismissed = false;
-        const wrapper = document.getElementById('ug-poppay-wrapper');
-        if (wrapper) wrapper.remove();
-        const card = document.getElementById('ug-poppay-reopen');
-        if (card) card.remove();
-        setPageScrollLock(false);
-        console.log('[UG-QRIS] Popup dilepas (bukan halaman deposit)');
+        teardownInjection();
+        console.log('[UG-QRIS] Inject dilepas (bukan halaman deposit)');
         return true;
     }
 
@@ -635,10 +593,6 @@
         if (wrapper) {
             wrapper.remove();
         }
-        const card = document.getElementById('ug-poppay-reopen');
-        if (card) card.remove();
-        setPageScrollLock(false);
-
         document.querySelectorAll('[data-poppay-hidden="true"]').forEach((el) => {
             el.style.display = '';
             el.style.visibility = '';
@@ -669,10 +623,91 @@
         shadow: '0 4px 16px rgba(0, 0, 0, 0.45)',
     };
 
+    function parseRgb(input) {
+        const m = String(input || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?/i);
+        if (!m) return null;
+        const a = m[4] == null ? 1 : Number(m[4]);
+        if (a < 0.12) return null;
+        return [Number(m[1]), Number(m[2]), Number(m[3])];
+    }
+
+    function rgbToHex(rgb) {
+        return '#' + rgb.map((n) => ('0' + Math.max(0, Math.min(255, n)).toString(16)).slice(-2)).join('');
+    }
+
+    function rgbToRgba(rgb, a) {
+        return 'rgba(' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + ', ' + a + ')';
+    }
+
+    function luminance(rgb) {
+        return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+    }
+
+    function darken(rgb, f) {
+        return rgb.map((n) => Math.round(Math.max(0, Math.min(255, n * f))));
+    }
+
+    function lighten(rgb, f) {
+        return rgb.map((n) => Math.round(Math.max(0, Math.min(255, n + (255 - n) * f))));
+    }
+
+    function isUsableAccent(rgb) {
+        if (!rgb) return false;
+        const max = Math.max(rgb[0], rgb[1], rgb[2]);
+        const min = Math.min(rgb[0], rgb[1], rgb[2]);
+        return max - min >= 20 && max >= 70;
+    }
+
+    function sampleComputed(sel, prop) {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        try {
+            return parseRgb(getComputedStyle(el)[prop]);
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function sampleAccentColor() {
+        const nodes = document.querySelectorAll([
+            'a.button',
+            '.payment-methods-items.online',
+            '.payment-methods-items',
+            '.btn-refresh-wallet',
+            '.wallet .button',
+            '.pay-title',
+            '.user-account',
+            '.header-wrapper a.button',
+            '.deposit .payment-methods-items',
+        ].join(','));
+        for (let i = 0; i < nodes.length; i++) {
+            const cs = getComputedStyle(nodes[i]);
+            for (const prop of ['backgroundColor', 'borderBottomColor', 'borderColor', 'color']) {
+                const rgb = parseRgb(cs[prop]);
+                if (isUsableAccent(rgb)) return rgb;
+            }
+        }
+        return [253, 187, 44];
+    }
+
     function getInjectTheme() {
-        const host = (location.hostname || '').toLowerCase();
-        if (/rajabm|rajabom/.test(host)) return Object.assign({}, THEME_RAJABOM);
-        return Object.assign({}, THEME_RAJABOM);
+        const base = Object.assign({}, THEME_RAJABOM);
+        const bodyRgb = sampleComputed('body', 'backgroundColor') || sampleComputed('.deposit', 'backgroundColor');
+        if (bodyRgb && luminance(bodyRgb) < 0.72) {
+            base.bg = rgbToHex(bodyRgb);
+            base.bgDeep = rgbToHex(darken(bodyRgb, 0.72));
+        }
+        const accentRgb = sampleAccentColor();
+        if (isUsableAccent(accentRgb)) {
+            base.accent = rgbToHex(accentRgb);
+            base.accentHover = rgbToHex(lighten(accentRgb, 0.12));
+            base.accentText = luminance(accentRgb) > 0.55 ? '#181733' : '#FFFFFF';
+            base.border = rgbToRgba(accentRgb, 0.38);
+            base.btnBg = rgbToRgba(accentRgb, 0.12);
+            base.badgeBg = rgbToRgba(accentRgb, 0.2);
+            base.successBg = rgbToRgba(accentRgb, 0.16);
+        }
+        return base;
     }
 
     function applyInjectTheme(wrapper, theme) {
@@ -700,6 +735,12 @@
     // ========================================================================
     function findStableContainer() {
         console.log('[UG-QRIS] 🔍 Finding stable container...');
+
+        const methods = getDepositMethodsForm();
+        if (methods) {
+            console.log('✅ [UG-QRIS] Found stable container: .deposit .methods_form');
+            return methods;
+        }
 
         const rajaRoot = rajaBomDepositRoot();
         if (rajaRoot) {
@@ -748,8 +789,26 @@
         return null;
     }
 
+    function keepInstantTabActive() {
+        const instant = document.getElementById('btnInstant');
+        const manual = document.getElementById('btnManual');
+        if (instant) {
+            instant.classList.add('active');
+            instant.addEventListener('click', function () {
+                const wrap = document.getElementById('ug-poppay-wrapper');
+                if (wrap) wrap.style.display = 'block';
+            });
+        }
+        if (manual) {
+            manual.addEventListener('click', function () {
+                const wrap = document.getElementById('ug-poppay-wrapper');
+                if (wrap) wrap.style.display = 'none';
+            });
+        }
+    }
+
     // ========================================================================
-    // Inject Poppay Form (NEW APPROACH - Use stable container!)
+    // Inject Poppay Form (inline di .methods_form — seperti samurai.js)
     // ========================================================================
     async function replaceQRIS() {
         const paymentHealthOk = await checkPaymentHealth();
@@ -758,12 +817,12 @@
             return false;
         }
 
-        // Check if already injected
-        const existingElement = document.getElementById('ug-poppay-qris-full');
-        if (existingElement) {
+        const existingWrap = document.getElementById('ug-poppay-wrapper');
+        if (document.getElementById('ug-poppay-qris-full') && existingWrap && existingWrap.closest('.deposit .methods_form')) {
             console.log('ℹ️ [UG-QRIS] Already injected');
             return true;
         }
+        if (existingWrap) teardownInjection();
 
         // Reset handler flag for fresh injection
         handlersAttached = false;
@@ -845,27 +904,13 @@
 
         console.log('[UG-QRIS] Parent container protection active');
 
-        // Create SUPER-PERSISTENT wrapper
-        // Popup layar penuh (di <body>, bukan di dalam #pay-methods) — display diatur lewat data-ug-open,
-        // jadi jangan pasang display di style inline.
         const wrapper = document.createElement('div');
         wrapper.id = 'ug-poppay-wrapper';
-        wrapper.className = 'ug-popup-overlay';
-        wrapper.setAttribute('role', 'dialog');
-        wrapper.setAttribute('aria-modal', 'true');
-        wrapper.setAttribute('data-ug-open', popupDismissed ? '0' : '1');
+        wrapper.className = 'notranslate';
+        wrapper.setAttribute('translate', 'no');
+        wrapper.setAttribute('data-ug-persistent', 'true');
         applyInjectTheme(wrapper);
-        wrapper.addEventListener('click', function (e) {
-            const closeBtn = e.target.closest && e.target.closest('.ug-popup-close');
-            const resultActive = !!document.querySelector('#qrisResultContainer.active');
-            if (closeBtn || (e.target === wrapper && !resultActive)) {
-                e.preventDefault();
-                e.stopPropagation();
-                closePopup();
-            }
-        }, true);
 
-        // Create new Poppay element (isolated container)
         const newElement = document.createElement('div');
         newElement.id = 'ug-poppay-qris-full';
 
@@ -875,8 +920,8 @@
 
         // Prevent ALL event bubbling from this container
         newElement.addEventListener('click', function (e) {
+            if (e.target && e.target.closest && e.target.closest('.qris-amount-btn, .qris-submit-btn, .ug-qris-input, .qris-input')) return;
             e.stopPropagation();
-            e.stopImmediatePropagation();
         }, true);
 
         // Prevent wrapper from being removed (HARDCORE!)
@@ -905,125 +950,30 @@
         newElement.innerHTML = `
             <style>
                 #ug-poppay-wrapper {
-                    --ug-bg: #2D0017;
-                    --ug-bg-deep: #1A000E;
-                    --ug-text: #EBDFE6;
-                    --ug-muted: #AE95A5;
-                    --ug-accent: #E577DE;
-                    --ug-accent-hover: #F08AE8;
-                    --ug-accent-text: #2D0017;
-                    --ug-border: rgba(227, 179, 203, 0.28);
-                    --ug-btn-bg: rgba(217, 170, 194, 0.08);
-                    --ug-badge-bg: rgba(229, 119, 222, 0.18);
-                    --ug-success-bg: rgba(229, 119, 222, 0.15);
-                    --ug-shadow: 0 4px 16px rgba(45, 0, 23, 0.45);
+                    position: relative !important;
+                    z-index: 1 !important;
+                    display: block !important;
+                    width: 100%;
+                    margin-bottom: 16px !important;
                 }
-                /* Popup menutupi seluruh halaman (header, menu bawah, widget chat situs) */
-                #ug-poppay-wrapper.ug-popup-overlay {
-                    position: fixed !important;
-                    inset: 0 !important;
-                    z-index: 2147483000 !important;
-                    background: rgba(0, 0, 0, 0.72) !important;
-                    -webkit-backdrop-filter: blur(4px);
-                    backdrop-filter: blur(4px);
-                    overflow-y: auto !important;
-                    -webkit-overflow-scrolling: touch;
-                    overscroll-behavior: contain;
-                    padding: 24px 12px !important;
-                    box-sizing: border-box !important;
-                    margin: 0 !important;
-                    visibility: visible !important;
-                    opacity: 1 !important;
-                }
-                #ug-poppay-wrapper.ug-popup-overlay[data-ug-open="1"] {
-                    display: flex !important;
-                    align-items: flex-start;
-                    justify-content: flex-start;
-                }
-                #ug-poppay-wrapper.ug-popup-overlay[data-ug-open="0"] {
-                    display: none !important;
-                }
-
                 #ug-poppay-qris-full {
                     position: relative !important;
-                    z-index: auto !important;
-                    pointer-events: auto !important;
                     display: block !important;
-                    opacity: 1 !important;
-                    visibility: visible !important;
                     width: 100%;
-                    max-width: 480px;
-                    /* margin auto (bukan align-items:center) supaya tetap di tengah tapi bagian atas form tidak terpotong saat form lebih tinggi dari layar */
-                    margin: auto !important;
-                    flex-shrink: 0;
                 }
-                
-                #ug-poppay-qris-full * {
-                    pointer-events: auto;
-                }
-
-                #ug-poppay-qris-full .qris-manual-wrapper {
-                    margin: 0 !important;
-                    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
-                }
-
-                .ug-popup-close {
+                #ug-poppay-qris-full::before {
+                    content: 'QRIS Instant Active';
                     position: absolute;
-                    top: 8px;
-                    right: 8px;
-                    width: 36px;
-                    height: 36px;
-                    border-radius: 50%;
-                    border: 1px solid var(--ug-border);
-                    background: var(--ug-btn-bg);
-                    color: var(--ug-text);
-                    font-size: 22px;
-                    line-height: 1;
-                    cursor: pointer;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 0;
-                    z-index: 5;
-                    touch-action: manipulation;
+                    top: -5px;
+                    right: 0;
+                    background: var(--ug-badge-bg);
+                    color: var(--ug-accent);
+                    font-size: 10px;
+                    padding: 2px 6px;
+                    border-radius: 3px;
+                    font-weight: 600;
+                    z-index: 2;
                 }
-                .ug-popup-close:hover { border-color: var(--ug-accent); color: var(--ug-accent); }
-                #ug-poppay-qris-full .qris-manual-header { padding-right: 44px; }
-
-                html.ug-scroll-lock, html.ug-scroll-lock body { overflow: hidden !important; }
-
-                #ug-poppay-reopen {
-                    display: flex !important;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 12px;
-                    margin: 10px 0 16px;
-                    padding: 12px 14px;
-                    border-radius: 10px;
-                    border: 1px solid var(--ug-accent);
-                    background: var(--ug-bg);
-                    color: var(--ug-text);
-                    cursor: pointer;
-                    box-shadow: var(--ug-shadow);
-                    font-family: poppins, poppins-fallback, sans-serif;
-                    box-sizing: border-box;
-                    width: 100%;
-                    touch-action: manipulation;
-                    -webkit-tap-highlight-color: transparent;
-                }
-                #ug-poppay-reopen .ug-reopen-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-                #ug-poppay-reopen strong { color: var(--ug-accent); font-size: 15px; }
-                #ug-poppay-reopen span { color: var(--ug-muted); font-size: 12px; }
-                #ug-poppay-reopen .ug-reopen-btn {
-                    flex: 0 0 auto;
-                    padding: 8px 18px;
-                    border-radius: 8px;
-                    background: var(--ug-accent);
-                    color: var(--ug-accent-text);
-                    font-weight: 700;
-                    font-size: 14px;
-                }
-                
                 .qris-manual-wrapper {
                     background: var(--ug-bg);
                     color: var(--ug-text);
@@ -1305,8 +1255,7 @@
                 }
             </style>
             
-            <div class="qris-manual-wrapper">
-                <button type="button" class="ug-popup-close" aria-label="Tutup">&times;</button>
+            <div class="qris-manual-wrapper transaksi-formulir">
                 <div class="qris-manual-header">
                     <h5>
                         <span class="qris-icon">💳</span>
@@ -1373,28 +1322,18 @@
             </div>
         `;
 
-        // Put newElement inside wrapper
         wrapper.appendChild(newElement);
-        console.log('[UG-QRIS] Element wrapped in super-persistent wrapper');
-
-        try {
-            document.body.appendChild(wrapper);
-            console.log('[UG-QRIS] Popup attached to body');
-        } catch (error) {
-            console.error('❌ [UG-QRIS] Failed to attach popup:', error);
+        if (!insertWrapper(parentContainer, wrapper)) {
             return false;
         }
-        setPageScrollLock(wrapper.getAttribute('data-ug-open') === '1');
-        ensureReopenCard(parentContainer);
-
-        // Verify insertion
-        const inserted = document.getElementById('ug-poppay-qris-full');
-        if (inserted) {
-            console.log('✅ [UG-QRIS] Injection verified successfully!');
-        } else {
-            console.error('❌ [UG-QRIS] Injection verification failed!');
+        const placed = document.getElementById('ug-poppay-wrapper');
+        if (!placed || !placed.closest('.deposit .methods_form')) {
+            console.error('❌ [UG-QRIS] Insert di luar .deposit .methods_form — dibatalkan');
+            teardownInjection();
             return false;
         }
+        console.log('✅ [UG-QRIS] Injected into .deposit .methods_form');
+        keepInstantTabActive();
 
         // HARDCORE: Multiple event attachment strategies
         console.log('[UG-QRIS] 🔥 HARDCORE MODE: Attaching multiple event types...');
@@ -1852,8 +1791,6 @@
 
                 const wrapper = document.getElementById('ug-poppay-wrapper');
                 const inner = document.getElementById('ug-poppay-qris-full');
-                if (wrapper && inner) ensureReopenCard(findStableContainerQuiet());
-
                 // If injection lost and username still valid, re-inject
                 if ((!wrapper || !inner) && isInjected && !reinjectionInProgress) {
                     console.log('⚠️ [UG-QRIS] Interval check: Injection lost, re-injecting...');
@@ -1905,8 +1842,6 @@
                 originalQRIS.style.visibility = 'hidden';
                 originalQRIS.setAttribute('data-poppay-hidden', 'true');
             }
-            if (wrapper && inner) ensureReopenCard(findStableContainerQuiet());
-
             // If our elements were removed, re-inject IMMEDIATELY (with username check)
             if ((!wrapper || !inner) && isInjected && !reinjectionInProgress) {
                 console.log('⚠️ [UG-QRIS] Injection removed by DOM change, re-injecting IMMEDIATELY...');
