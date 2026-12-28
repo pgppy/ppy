@@ -13,7 +13,7 @@
     window.__KKT_QRIS_BOOTED__ = true;
 
     const LOG = '[KKT-QRIS]';
-    const VERSION = '1.0.14';
+    const VERSION = '1.0.15';
     const TAB_ID = 'kkt-qris-tab';
     const PANEL_ID = 'kkt-qris-panel';
 
@@ -99,6 +99,44 @@
         return healthFlight;
     }
 
+    function resolveQrLogo() {
+        const path = '/assets/menu-icon/qr-payment.png';
+        const tabs = document.getElementById('bankTabs');
+        if (tabs) {
+            const peer = tabs.querySelector('button img.menu-icon[src*="qr"], button img[src*="qr-payment"]');
+            const src = peer && peer.getAttribute('src');
+            if (src) {
+                if (src.startsWith('/')) return src;
+                try {
+                    return new URL(src, location.origin).pathname.endsWith('qr-payment.png')
+                        ? new URL(src, location.origin).pathname
+                        : path;
+                } catch (_) {}
+            }
+        }
+        return path;
+    }
+
+    function absAsset(path) {
+        const p = path || resolveQrLogo();
+        if (/^https?:\/\//i.test(p)) return p;
+        try {
+            return new URL(p, location.origin).href;
+        } catch (_) {
+            return p;
+        }
+    }
+
+    function wireTabIcon(btn) {
+        const img = btn && btn.querySelector('img.menu-icon');
+        if (!img) return;
+        const fallback = absAsset(resolveQrLogo());
+        img.addEventListener('error', function onErr() {
+            img.removeEventListener('error', onErr);
+            if (img.src !== fallback) img.src = fallback;
+        }, { once: true });
+    }
+
     function ensureStyle() {
         if (document.getElementById('kkt-qris-style')) return;
         const style = document.createElement('style');
@@ -106,7 +144,8 @@
         style.textContent = [
             'html.kkt-scroll,html.kkt-scroll body{overflow-y:auto!important;height:auto!important;position:static!important;touch-action:pan-y!important}',
             '@media (max-width:800px){html,body,#wrap,#content,.overflow-visible,.pg-container{overflow:visible!important;overflow-y:visible!important;height:auto!important;max-height:none!important;position:static!important}}',
-            '#bankTabs > button#' + TAB_ID + '::before{content:""!important;display:block!important;width:34px!important;height:34px!important;background:url("https://kingkongtoto-21.info/assets/menu-icon/qr-payment.png") center/contain no-repeat!important}',
+            '#bankTabs > button#' + TAB_ID + '::before{display:none!important;content:none!important}',
+            '#bankTabs > button#' + TAB_ID + ' img.menu-icon{display:block!important;width:45px!important;height:45px!important;max-width:45px!important;margin:0 auto 4px!important;object-fit:contain!important;opacity:1!important;visibility:visible!important}',
             '#' + TAB_ID + '.kkt-on{background:#f6d365!important;color:#1a1a1a!important;box-shadow:none!important}',
             '#' + TAB_ID + '.kkt-on .category-title,#' + TAB_ID + '.kkt-on h4{color:#1a1a1a!important}',
             '#' + PANEL_ID + '{box-sizing:border-box;padding:16px 14px 28px;font-family:inherit}',
@@ -135,17 +174,17 @@
         (document.head || document.documentElement).appendChild(style);
     }
 
-    const QR_LOGO = 'https://kingkongtoto-21.info/assets/menu-icon/qr-payment.png';
-
     function methodTab(bar) {
         if (bar && bar.id === 'bankTabs') {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.id = TAB_ID;
             btn.className = 'tablinks tab-pcjaa';
+            const logo = absAsset(resolveQrLogo());
             btn.innerHTML =
-                '<img class="menu-icon" src="' + QR_LOGO + '">' +
+                '<img class="menu-icon" src="' + logo + '" alt="" loading="eager" decoding="async">' +
                 '<span class="category-title">QRIS Auto</span>';
+            wireTabIcon(btn);
             btn.addEventListener('click', onTabClick);
             return btn;
         }
