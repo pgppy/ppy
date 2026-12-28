@@ -1,0 +1,640 @@
+// ============================================================================
+// OneToto — QRIS Auto: https://onetoto.vip/lobby (Deposit / ?page=cashier) + /cashier
+// Pola hongkongtoto.js / kingkongtoto.js — #bankCategory desktop, #bankTabs mobile
+// Embed: onetoto.js?store_key=sk_xxx&min_depo=25000
+// ============================================================================
+
+(function () {
+    'use strict';
+
+    if (window.top !== window) return;
+    if (window.__OTT_QRIS_BOOTED__) return;
+    window.__OTT_QRIS_BOOTED__ = true;
+
+    const LOG = '[OTT-QRIS]';
+    const VERSION = '1.0.0';
+    const TAB_ID = 'ott-qris-tab';
+    const PANEL_ID = 'ott-qris-panel';
+
+    const params = new URLSearchParams(
+        (document.currentScript && document.currentScript.src || '').split('?')[1] || ''
+    );
+    const PREVIEW = window.__OTT_PREVIEW__ === true || params.get('preview') === '1';
+    const CFG = {
+        STORE_KEY: (params.get('store_key') || window.__OTT_STORE_KEY__ || '').trim(),
+        HEALTH_BASE: 'https://payment.pg-poppay.com',
+        MIN_AMOUNT: parseInt(params.get('min_depo') || '25000', 10),
+        MAX_AMOUNT: parseInt(params.get('max_depo') || '10000000', 10),
+        AMOUNTS: [10000, 20000, 25000, 50000, 100000, 200000, 500000, 1000000],
+    };
+    const PAYMENT_HEALTH_TTL = 30000;
+    const SDK_URL = 'https://cdn.jsdelivr.net/npm/@poppackage/pg-ppy-sdk@1.0.0/dist/qris-sdk.umd.js';
+
+    let paymentHealthCache = null;
+    let paymentHealthCacheKey = '';
+    let paymentHealthCacheAt = 0;
+    let healthFlight = null;
+    let holdOurs = true;
+    let opening = false;
+    let showingQr = false;
+    let payLock = false;
+    let healthOk = null;
+
+    console.log(LOG, 'v' + VERSION, 'boot', location.pathname);
+
+    function onShell() {
+        const path = location.pathname;
+        if (path === '/cashier') return true;
+        if (path === '/lobby' || path === '/lobby/') {
+            return (
+                /page=cashier/i.test(location.search) ||
+                !!document.querySelector('.pg-wrapper') ||
+                !!document.getElementById('bankCategory') ||
+                !!document.getElementById('bankTabs')
+            );
+        }
+        return false;
+    }
+
+    function looksEncrypted(u) {
+        return /^[A-Za-z0-9+/=]{16,}$/.test(u) && !/[@.]/.test(u);
+    }
+
+    /** Ambil username sebelum "IDR", bukan teks menu dropdown. */
+    function parseUsernameFromText(raw) {
+        const t = String(raw || '').replace(/\s+/g, ' ').trim();
+        if (!t || /ganti password|logout/i.test(t) && !/\bIDR\b/.test(t)) return '';
+        const m = t.match(/(?:^|\s)([A-Za-z0-9._-]{3,32})\s+IDR\b/i);
+        if (m) return m[1];
+        const labeled = t.match(/Username\s*:\s*([A-Za-z0-9._-]{3,32})/i);
+        return labeled ? labeled[1] : '';
+    }
+
+    function readUsername() {
+        const mob = document.querySelector('.mb-lobby-username');
+        const fromMob = mob && (mob.textContent || '').trim();
+        if (fromMob && !looksEncrypted(fromMob)) return fromMob;
+        const cur = document.getElementById('current-user');
+        if (cur) {
+            const link = cur.querySelector('a.dropdown-toggle, a.options, a[data-toggle="dropdown"]');
+            const fromLink = parseUsernameFromText(link && link.innerText);
+            if (fromLink) return fromLink;
+            const fromCur = parseUsernameFromText(cur.innerText);
+            if (fromCur) return fromCur;
+        }
+        const b2b = document.getElementById('b2b-username');
+        const fromB2b = b2b && (b2b.value || b2b.textContent || '').trim();
+        if (fromB2b && !looksEncrypted(fromB2b)) return fromB2b;
+        const right = document.querySelector('ul.nav.navbar-nav.quick-actions.rightz');
+        const fromNav = parseUsernameFromText(right && right.innerText);
+        if (fromNav) return fromNav;
+        return parseUsernameFromText(document.body && document.body.innerText) || '';
+    }
+
+    function rememberHealth(ok) {
+        paymentHealthCache = ok;
+        paymentHealthCacheKey = CFG.STORE_KEY;
+        paymentHealthCacheAt = Date.now();
+        healthOk = ok;
+        return ok;
+    }
+
+    async function checkPaymentHealth() {
+        if (PREVIEW) return rememberHealth(true);
+        if (!CFG.STORE_KEY) return rememberHealth(false);
+        const now = Date.now();
+        if (
+            paymentHealthCache !== null &&
+            paymentHealthCacheKey === CFG.STORE_KEY &&
+            (now - paymentHealthCacheAt) < PAYMENT_HEALTH_TTL
+        ) {
+            return paymentHealthCache;
+        }
+        if (healthFlight) return healthFlight;
+        healthFlight = (async () => {
+            try {
+                const res = await fetch(CFG.HEALTH_BASE + '/api/payment-health-v2', {
+                    method: 'GET',
+                    cache: 'no-store',
+                    headers: { 'X-Store-Key': CFG.STORE_KEY, 'Accept': 'application/json' },
+                });
+                const body = await res.json().catch(() => null);
+                return rememberHealth(!!(res.ok && body && body.success === true));
+            } catch (err) {
+                console.warn(LOG, 'health failed', err && err.message);
+                return rememberHealth(false);
+            } finally {
+                healthFlight = null;
+            }
+        })();
+        return healthFlight;
+    }
+
+    function resolveQrLogo() {
+        const path = '/assets/menu-icon/qr-payment.png';
+        const tabs = document.getElementById('bankTabs');
+        if (tabs) {
+            const peer = tabs.querySelector('button img.menu-icon[src*="qr"], button img[src*="qr-payment"]');
+            const src = peer && peer.getAttribute('src');
+            if (src) {
+                if (src.startsWith('/')) return src;
+                try {
+                    return new URL(src, location.origin).pathname.endsWith('qr-payment.png')
+                        ? new URL(src, location.origin).pathname
+                        : path;
+                } catch (_) {}
+            }
+        }
+        return path;
+    }
+
+    function absAsset(path) {
+        const p = path || resolveQrLogo();
+        if (/^https?:\/\//i.test(p)) return p;
+        try {
+            return new URL(p, location.origin).href;
+        } catch (_) {
+            return p;
+        }
+    }
+
+    function wireTabIcon(btn) {
+        const img = btn && btn.querySelector('img.menu-icon');
+        if (!img) return;
+        const fallback = absAsset(resolveQrLogo());
+        img.addEventListener('error', function onErr() {
+            img.removeEventListener('error', onErr);
+            if (img.src !== fallback) img.src = fallback;
+        }, { once: true });
+    }
+
+    function ensureStyle() {
+        if (document.getElementById('ott-qris-style')) return;
+        const style = document.createElement('style');
+        style.id = 'ott-qris-style';
+        style.textContent = [
+            'html.ott-scroll,html.ott-scroll body{overflow-y:auto!important;height:auto!important;position:static!important;touch-action:pan-y!important}',
+            '@media (max-width:800px){html,body,#wrap,#content,.overflow-visible,.pg-container{overflow:visible!important;overflow-y:visible!important;height:auto!important;max-height:none!important;position:static!important}}',
+            '#bankTabs > button#' + TAB_ID + '::before{display:none!important;content:none!important}',
+            '#bankTabs > button#' + TAB_ID + ' img.menu-icon{display:block!important;width:45px!important;height:45px!important;max-width:45px!important;margin:0 auto 4px!important;object-fit:contain!important;opacity:1!important;visibility:visible!important}',
+            '#' + TAB_ID + '.ott-on{background:#f6d365!important;color:#1a1a1a!important;box-shadow:none!important}',
+            '#' + TAB_ID + '.ott-on .category-title,#' + TAB_ID + '.ott-on h4{color:#1a1a1a!important}',
+            '#' + PANEL_ID + '{box-sizing:border-box;padding:16px 14px 28px;font-family:inherit}',
+            '#' + PANEL_ID + ' h3{margin:0 0 4px;font-size:18px;font-weight:700}',
+            '#' + PANEL_ID + ' .ott-note{margin:0 0 14px;font-size:12px;opacity:.75}',
+            '#' + PANEL_ID + ' label{display:block;font-size:13px;margin:12px 0 6px;font-weight:600}',
+            '#' + PANEL_ID + ' input{display:block;width:100%;max-width:none;box-sizing:border-box;margin:0;padding:12px 14px;border-radius:10px;font-size:16px}',
+            '#' + PANEL_ID + ' .ott-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 4px}',
+            '#' + PANEL_ID + ' button{font-family:inherit;cursor:pointer}',
+            '#' + PANEL_ID + ' button.ott-amt{width:100%;padding:11px 4px;border-radius:10px;font-size:13px;font-weight:600}',
+            '#' + PANEL_ID + ' button.ott-pay{display:block;width:100%;margin-top:16px;padding:14px;border:none;border-radius:12px;font-size:16px;font-weight:800}',
+            '#' + PANEL_ID + '.ott-mobile{background:#161616;color:#f3f3f3;border-radius:14px;margin:10px 10px 28px}',
+            '#' + PANEL_ID + '.ott-mobile input{background:#141414;color:#fff;border:1px solid #3a3a3a}',
+            '#' + PANEL_ID + '.ott-mobile button.ott-amt{background:#1b1b1b;color:#fff;border:1px solid #4a4a4a}',
+            '#' + PANEL_ID + '.ott-mobile button.ott-amt.active{border-color:#f6d365;color:#f6d365;background:#242014}',
+            '#' + PANEL_ID + '.ott-mobile button.ott-pay{background:linear-gradient(#ffe27a,#e0b32a);color:#1a1a1a}',
+            '#' + PANEL_ID + '.ott-desk{background:#fff;color:#1a1a1a;border-radius:12px}',
+            '#' + PANEL_ID + '.ott-desk input{background:#fff;color:#111;border:1px solid #ddd}',
+            '#' + PANEL_ID + '.ott-desk button.ott-amt{background:#fff;color:#222;border:1px solid #ddd}',
+            '#' + PANEL_ID + '.ott-desk button.ott-amt.active{border-color:#c9a227;color:#8a6a10;background:#fffaf0}',
+            '#' + PANEL_ID + '.ott-desk button.ott-pay{background:#111;color:#f6d365}',
+            '#' + PANEL_ID + ',#' + PANEL_ID + ' #ott-qr,#' + PANEL_ID + ' #ott-qris-frame{overflow:visible!important;height:auto!important;max-height:none!important}',
+            '#' + PANEL_ID + ' #ott-qris-frame iframe{width:100%!important;min-height:640px!important;border:0!important;display:block!important}',
+            '#' + PANEL_ID + ' .ott-off{color:#e11d48;font-weight:600}',
+        ].join('');
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    function methodTab(bar) {
+        if (bar && bar.id === 'bankTabs') {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.id = TAB_ID;
+            btn.className = 'tablinks tab-pcjaa';
+            const logo = absAsset(resolveQrLogo());
+            btn.innerHTML =
+                '<img class="menu-icon" src="' + logo + '" alt="" loading="eager" decoding="async">' +
+                '<span class="category-title">QRIS Auto</span>';
+            wireTabIcon(btn);
+            btn.addEventListener('click', onTabClick);
+            return btn;
+        }
+        const li = document.createElement('li');
+        li.id = TAB_ID;
+        li.className = 'p-4 py-6 cursor-pointer transition duration-150 ease-in-out mop-menu hover:bg-white';
+        li.innerHTML =
+            '<div class="text-left leading-none">' +
+            '<h4 class="text-md font-bold text-menu-pcjaa">QRIS Auto</h4>' +
+            '</div>';
+        li.addEventListener('click', onTabClick);
+        return li;
+    }
+
+    function pinFirst(parent, node) {
+        if (!parent || !node) return;
+        if (parent.firstElementChild !== node) parent.insertBefore(node, parent.firstElementChild);
+    }
+
+    function depositBar() {
+        return document.getElementById('bankCategory') || document.getElementById('bankTabs');
+    }
+
+    function dedupeId(id) {
+        const all = document.querySelectorAll('[id="' + id + '"]');
+        for (let i = 1; i < all.length; i++) all[i].remove();
+    }
+
+    function placeTabs() {
+        if (!onShell() || healthOk !== true) {
+            teardown();
+            return;
+        }
+        const bar = depositBar();
+        if (!bar) {
+            teardown();
+            return;
+        }
+        ensureStyle();
+        dedupeId(TAB_ID);
+        let tab = document.getElementById(TAB_ID);
+        if (!tab || tab.parentElement !== bar) {
+            if (tab) tab.remove();
+            tab = methodTab(bar);
+        }
+        pinFirst(bar, tab);
+        if (!bar.dataset.ottBound) {
+            bar.dataset.ottBound = '1';
+            bar.addEventListener('click', (ev) => {
+                const item = ev.target.closest('li, button');
+                if (!item || item.id === TAB_ID) return;
+                if (!ev.isTrusted) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+                    return;
+                }
+                holdOurs = false;
+                document.documentElement.classList.remove('ott-scroll');
+                releasePanes();
+            }, true);
+        }
+    }
+
+    function teardown() {
+        releasePanes();
+        const panel = document.getElementById(PANEL_ID);
+        if (panel) panel.remove();
+        const tab = document.getElementById(TAB_ID);
+        if (tab) tab.remove();
+    }
+
+    function depositWrap() {
+        const bar = depositBar();
+        if (!bar) return null;
+        if (bar.id === 'bankTabs') return bar.parentElement;
+        return bar.closest('.pg-wrapper');
+    }
+
+    function contentPanes() {
+        const bar = depositBar();
+        const wrap = depositWrap();
+        if (!wrap) return [];
+        return Array.from(wrap.children).filter((el) => el.id !== PANEL_ID && el !== bar && !el.contains(bar));
+    }
+
+    function hideOtherPanes() {
+        contentPanes().forEach((el) => {
+            if (el.dataset.ottHide == null) el.dataset.ottHide = el.style.display || '';
+            el.style.display = 'none';
+        });
+    }
+
+    function releasePanes() {
+        contentPanes().forEach((el) => {
+            if (el.dataset.ottHide == null) return;
+            el.style.display = el.dataset.ottHide;
+            delete el.dataset.ottHide;
+        });
+        const tab = document.getElementById(TAB_ID);
+        if (tab) tab.classList.remove('ott-on');
+        const panel = document.getElementById(PANEL_ID);
+        if (panel) panel.style.display = 'none';
+    }
+
+    function unlockScroll() {
+        document.documentElement.classList.add('ott-scroll');
+        let n = document.getElementById(PANEL_ID);
+        for (let i = 0; i < 8 && n; i++) {
+            const cs = getComputedStyle(n);
+            if (/(hidden|clip)/.test(cs.overflowY) || /(hidden|clip)/.test(cs.overflow)) {
+                n.style.setProperty('overflow-y', 'auto', 'important');
+                n.style.setProperty('max-height', 'none', 'important');
+            }
+            n = n.parentElement;
+        }
+    }
+
+    function markActive() {
+        const bar = depositBar();
+        const tab = document.getElementById(TAB_ID);
+        if (!bar || !tab) return;
+        bar.querySelectorAll('li, button').forEach((el) => {
+            if (el === tab) return;
+            el.classList.remove('active', 'bg-white', 'ott-on');
+        });
+        tab.classList.add('ott-on');
+        if (bar.id === 'bankTabs') tab.classList.add('active');
+        else tab.classList.add('bg-white');
+    }
+
+    async function ensureOurs() {
+        if (!depositBar()) return;
+        if (opening) return;
+        opening = true;
+        try {
+            const ok = await checkPaymentHealth();
+            if (!ok) {
+                teardown();
+                return;
+            }
+            if (!holdOurs) return;
+            dedupeId(PANEL_ID);
+            const panel = document.getElementById(PANEL_ID);
+            if (showingQr || (panel && panel.isConnected && panel.style.display !== 'none')) {
+                if (!holdOurs) return;
+                hideOtherPanes();
+                markActive();
+                unlockScroll();
+                return;
+            }
+            await renderPanel();
+        } finally {
+            opening = false;
+            dedupeId(PANEL_ID);
+        }
+    }
+
+    function selectedAmount() {
+        const el = document.getElementById('ott-amount');
+        return parseInt(String(el && el.value || '').replace(/\D/g, ''), 10) || 0;
+    }
+
+    function setAmount(n, btn) {
+        const el = document.getElementById('ott-amount');
+        if (el) el.value = Number(n).toLocaleString('id-ID');
+        document.querySelectorAll('#' + PANEL_ID + ' .ott-amt').forEach((b) => b.classList.remove('active'));
+        if (btn) btn.classList.add('active');
+    }
+
+    async function renderPanel() {
+        showingQr = false;
+        const ok = await checkPaymentHealth();
+        if (!ok) {
+            teardown();
+            return;
+        }
+        ensureStyle();
+        dedupeId(PANEL_ID);
+        let panel = document.getElementById(PANEL_ID);
+        if (!panel) {
+            panel = document.createElement('div');
+            panel.id = PANEL_ID;
+        }
+        const bar = depositBar();
+        const wrap = depositWrap();
+        const mobile = bar && bar.id === 'bankTabs';
+        if (wrap && panel.parentElement !== wrap) {
+            if (mobile && bar) bar.insertAdjacentElement('afterend', panel);
+            else wrap.appendChild(panel);
+        }
+        const user = readUsername();
+        const chips = CFG.AMOUNTS.filter((n) => n >= CFG.MIN_AMOUNT).map((n) =>
+            '<button type="button" class="ott-amt" data-amt="' + n + '">' + n.toLocaleString('id-ID') + '</button>'
+        ).join('');
+        panel.innerHTML =
+            '<div id="ott-form">' +
+            '<h3>QRIS Auto</h3>' +
+            '<p class="ott-note">Minimal ' + CFG.MIN_AMOUNT.toLocaleString('id-ID') + '</p>' +
+            '<label>Username</label>' +
+            '<input id="ott-user" readonly value="' + user.replace(/"/g, '') + '">' +
+            '<label>Nominal</label>' +
+            '<input id="ott-amount" inputmode="numeric" placeholder="Masukkan nominal" value="">' +
+            '<div class="ott-row">' + chips + '</div>' +
+            '<button type="button" class="ott-pay" id="ott-pay">Buat QR</button>' +
+            '</div>' +
+            '<div id="ott-qr" style="display:none">' +
+            '<div id="ott-qris-frame"></div>' +
+            '<div id="ott-qris-result"></div>' +
+            '</div>';
+        panel.className = mobile ? 'ott-mobile' : 'ott-desk w-9/12';
+        panel.style.display = 'block';
+        document.documentElement.style.overflowY = 'auto';
+        document.body.style.overflowY = 'auto';
+        panel.querySelectorAll('.ott-amt').forEach((btn) => {
+            btn.addEventListener('click', () => setAmount(parseInt(btn.getAttribute('data-amt'), 10), btn));
+        });
+        const pay = document.getElementById('ott-pay');
+        if (pay) pay.addEventListener('click', onPay);
+        if (wrap && panel.parentElement !== wrap) {
+            if (mobile && bar) bar.insertAdjacentElement('afterend', panel);
+            else wrap.appendChild(panel);
+        }
+        if (!holdOurs) {
+            releasePanes();
+            return;
+        }
+        hideOtherPanes();
+        markActive();
+        unlockScroll();
+    }
+
+    function onTabClick(ev) {
+        if (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+        }
+        if (!depositBar()) return false;
+        holdOurs = true;
+        ensureOurs();
+        return false;
+    }
+
+    function loadQrisSDK() {
+        return new Promise((resolve, reject) => {
+            if (window.QrisSDK) {
+                resolve();
+                return;
+            }
+            const script = document.createElement('script');
+            script.src = SDK_URL;
+            script.onload = () => resolve();
+            script.onerror = () => reject(new Error('Gagal memuat QR SDK'));
+            (document.head || document.documentElement).appendChild(script);
+        });
+    }
+
+    function resetQrForm() {
+        showingQr = false;
+        const form = document.getElementById('ott-form');
+        const qr = document.getElementById('ott-qr');
+        const frame = document.getElementById('ott-qris-frame');
+        const result = document.getElementById('ott-qris-result');
+        const pay = document.getElementById('ott-pay');
+        if (form) form.style.display = '';
+        if (qr) qr.style.display = 'none';
+        if (frame) frame.innerHTML = '';
+        if (result) result.innerHTML = '';
+        if (pay) {
+            pay.disabled = false;
+            pay.textContent = 'Buat QR';
+        }
+        payLock = false;
+    }
+
+    function clickEl(ev) {
+        const node = ev.target && ev.target.nodeType === 1 ? ev.target : ev.target && ev.target.parentElement;
+        return node && node.closest ? node : null;
+    }
+
+    function onDocClick(ev) {
+        const node = clickEl(ev);
+        if (!node || !document.getElementById(PANEL_ID)) return;
+        const chip = node.closest('#' + PANEL_ID + ' .ott-amt');
+        if (chip) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+            setAmount(parseInt(chip.getAttribute('data-amt'), 10), chip);
+            return;
+        }
+        const pay = node.closest('#ott-pay');
+        if (!pay || pay.disabled) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+        onPay(ev);
+    }
+
+    async function onPay(ev) {
+        if (ev) ev.preventDefault();
+        if (payLock) return;
+        payLock = true;
+        const amount = selectedAmount();
+        const user = (document.getElementById('ott-user') || {}).value || readUsername();
+        if (!user) {
+            payLock = false;
+            alert('Username tidak ketemu. Login dulu.');
+            return;
+        }
+        if (amount < CFG.MIN_AMOUNT || amount > CFG.MAX_AMOUNT) {
+            payLock = false;
+            alert('Nominal antara ' + CFG.MIN_AMOUNT.toLocaleString('id-ID') + ' dan ' + CFG.MAX_AMOUNT.toLocaleString('id-ID'));
+            return;
+        }
+        const ok = await checkPaymentHealth();
+        if (!ok) {
+            payLock = false;
+            alert('Auto deposit sedang OFF.');
+            return;
+        }
+        if (PREVIEW) {
+            payLock = false;
+            console.log(LOG, 'preview, tidak membuat transaksi', user, amount);
+            alert('Preview: QR tidak dibuat.');
+            return;
+        }
+        const pay = document.getElementById('ott-pay');
+        const form = document.getElementById('ott-form');
+        const qr = document.getElementById('ott-qr');
+        const frame = document.getElementById('ott-qris-frame');
+        const result = document.getElementById('ott-qris-result');
+        if (pay) {
+            pay.disabled = true;
+            pay.textContent = 'Membuat QR...';
+        }
+        try {
+            await loadQrisSDK();
+            if (!window.QrisSDK) throw new Error('QR SDK tidak tersedia');
+            showingQr = true;
+            if (form) form.style.display = 'none';
+            if (qr) qr.style.display = 'block';
+            if (frame) frame.innerHTML = '';
+            if (result) result.innerHTML = '';
+            const invoice = 'OTT-' + Date.now();
+            const payment = new window.QrisSDK({
+                healthCheckEnabled: false,
+                storeKey: CFG.STORE_KEY,
+                store_key: CFG.STORE_KEY,
+                amount: amount,
+                invoice: invoice,
+                notes: 'QRIS ' + invoice,
+                username: user,
+                payor_name: user,
+                payor_email: '',
+                displayMode: 'inline',
+                containerId: 'ott-qris-frame',
+                resultContainerId: 'ott-qris-result',
+                onSuccess: function () {
+                    if (result) {
+                        result.innerHTML = '<p class="ott-note">Pembayaran berhasil. Deposit diproses.</p>';
+                    }
+                    setTimeout(resetQrForm, 8000);
+                },
+                onFailed: function () {
+                    alert('Gagal membuat QR. Coba lagi.');
+                    resetQrForm();
+                },
+                onCancel: function () { resetQrForm(); },
+            });
+            payment.openPayment();
+            const panel = document.getElementById(PANEL_ID);
+            if (panel && panel.scrollIntoView) panel.scrollIntoView({ block: 'nearest' });
+        } catch (err) {
+            console.warn(LOG, err && err.message);
+            alert((err && err.message) || 'Gagal membuat QR.');
+            resetQrForm();
+        }
+    }
+
+    async function boot() {
+        if (!onShell()) {
+            teardown();
+            return;
+        }
+        const ok = await checkPaymentHealth();
+        if (!ok) {
+            teardown();
+            return;
+        }
+        placeTabs();
+        ensureOurs();
+    }
+
+    function start() {
+        if (!document.documentElement) return;
+        boot();
+        if (window.__OTT_QRIS_WATCH__) return;
+        window.__OTT_QRIS_WATCH__ = true;
+        document.addEventListener('click', onDocClick, true);
+    const obs = new MutationObserver(() => {
+        if (!onShell() || healthOk !== true) return;
+        const bar = depositBar();
+        const ok = bar && bar.firstElementChild && bar.firstElementChild.id === TAB_ID;
+        if (!ok) placeTabs();
+    });
+    if (document.documentElement) {
+        obs.observe(document.documentElement, { childList: true, subtree: true });
+    }
+    setInterval(() => {
+        if (!onShell()) return;
+        boot();
+    }, 300);
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+    }
+    start();
+    setInterval(start, 500);
+})();
