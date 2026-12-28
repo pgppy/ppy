@@ -13,7 +13,7 @@
     window.__HKT_QRIS_BOOTED__ = true;
 
     const LOG = '[HKT-QRIS]';
-    const VERSION = '1.0.3';
+    const VERSION = '1.0.4';
     const TAB_ID = 'hkt-qris-tab';
     const PANEL_ID = 'hkt-qris-panel';
 
@@ -168,6 +168,23 @@
         }, { once: true });
     }
 
+    /** Mobile: class tab-pcjaa + ::before theme = ikon QR dobel & membesar. */
+    function normalizeMobileTab(btn) {
+        if (!btn || btn.id !== TAB_ID) return;
+        btn.classList.remove('tab-pcjaa');
+        btn.classList.add('hkt-qris-mtab');
+        btn.style.backgroundImage = 'none';
+        const imgs = btn.querySelectorAll('img');
+        for (let i = 1; i < imgs.length; i++) imgs[i].remove();
+        const img = btn.querySelector('img');
+        if (img) {
+            img.classList.add('menu-icon');
+            img.removeAttribute('style');
+            img.width = 40;
+            img.height = 40;
+        }
+    }
+
     function ensureStyle() {
         if (document.getElementById('hkt-qris-style')) return;
         const style = document.createElement('style');
@@ -175,8 +192,11 @@
         style.textContent = [
             'html.hkt-scroll,html.hkt-scroll body{overflow-y:auto!important;height:auto!important;position:static!important;touch-action:pan-y!important}',
             '@media (max-width:800px){html,body,#wrap,#content,.overflow-visible,.pg-container{overflow:visible!important;overflow-y:visible!important;height:auto!important;max-height:none!important;position:static!important}}',
-            '#bankTabs > button#' + TAB_ID + '::before{display:none!important;content:none!important}',
-            '#bankTabs > button#' + TAB_ID + ' img.menu-icon{display:block!important;width:45px!important;height:45px!important;max-width:45px!important;margin:0 auto 4px!important;object-fit:contain!important;opacity:1!important;visibility:visible!important}',
+            '#bankTabs button#' + TAB_ID + '::before,#bankTabs button#' + TAB_ID + '::after{display:none!important;content:none!important;background:none!important}',
+            '#bankTabs button#' + TAB_ID + '{background-image:none!important;background-size:0!important;position:relative;overflow:visible}',
+            '#bankTabs button#' + TAB_ID + ' img{display:block!important;width:40px!important;height:40px!important;max-width:40px!important;max-height:40px!important;margin:0 auto 6px!important;object-fit:contain!important;position:static!important;transform:none!important;opacity:1!important}',
+            '#bankTabs button#' + TAB_ID + ' img ~ img{display:none!important}',
+            '#bankTabs button#' + TAB_ID + ' .category-title{display:block;font-size:11px;line-height:1.2}',
             '#' + TAB_ID + '.hkt-on{background:#f6d365!important;color:#1a1a1a!important;box-shadow:none!important}',
             '#' + TAB_ID + '.hkt-on .category-title,#' + TAB_ID + '.hkt-on h4{color:#1a1a1a!important}',
             '#' + PANEL_ID + '{box-sizing:border-box;padding:16px 14px 28px;font-family:inherit}',
@@ -210,11 +230,12 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.id = TAB_ID;
-            btn.className = 'tablinks tab-pcjaa';
+            btn.className = 'tablinks hkt-qris-mtab';
             const logo = absAsset(resolveQrLogo());
             btn.innerHTML =
-                '<img class="menu-icon" src="' + logo + '" alt="" loading="eager" decoding="async">' +
+                '<img class="menu-icon" src="' + logo + '" alt="" width="40" height="40" loading="eager" decoding="async">' +
                 '<span class="category-title">QRIS Auto</span>';
+            normalizeMobileTab(btn);
             wireTabIcon(btn);
             btn.addEventListener('click', onTabClick);
             return btn;
@@ -261,6 +282,7 @@
             if (tab) tab.remove();
             tab = methodTab(bar);
         }
+        if (bar.id === 'bankTabs') normalizeMobileTab(tab);
         pinFirst(bar, tab);
         if (!bar.dataset.hktBound) {
             bar.dataset.hktBound = '1';
