@@ -452,7 +452,10 @@
                     resetQrForm();
                 },
                 onCancel: function () { resetQrForm(); },
-            });
+            }, SKIP_STORE_KEY || !CFG.STORE_KEY ? {} : {
+                storeKey: CFG.STORE_KEY,
+                store_key: CFG.STORE_KEY,
+            }));
             payment.openPayment();
         } catch (err) {
             console.warn(LOG, err);
