@@ -15,7 +15,7 @@
     window.__AK4D_QRIS_BOOTED__ = true;
 
     const LOG = '[AK4D-QRIS]';
-    const VERSION = '1.0.2';
+    const VERSION = '1.0.3';
     const TAB_LI_ID = 'ak4d-poppay-tab';
     const PANE_ID = 'depoPOPPAY';
     const PANEL_INNER_ID = 'ak4d-poppay-panel';
@@ -58,8 +58,21 @@
     let showingQr = false;
     let holdOurs = true;
     let hookedDeposit = false;
+    let bootTimer = null;
+    let bootInFlight = false;
+    let injectReady = false;
+    let usernameHtmlScanned = false;
 
     console.log(LOG, 'v' + VERSION, 'boot', location.pathname);
+
+    function scheduleBoot(delayMs) {
+        const ms = delayMs == null ? 250 : delayMs;
+        if (bootTimer) clearTimeout(bootTimer);
+        bootTimer = setTimeout(function () {
+            bootTimer = null;
+            void boot();
+        }, ms);
+    }
 
     function getScriptSrc() {
         try {
@@ -199,13 +212,16 @@
             const u2 = pickUsername(sib && sib.textContent);
             if (u2) return u2;
         }
-        try {
-            const html = document.documentElement.innerHTML;
-            const m1 = html.match(/var\s+username\s*=\s*['"]([^'"]+)['"]/i);
-            if (m1 && isValidUser(m1[1])) return m1[1];
-            const m2 = html.match(/toMyAccount\(\)[^<]*<[^>]*>\s*<strong>([^<]+)</i);
-            if (m2 && isValidUser(m2[1])) return m2[1];
-        } catch (_) { /* ignore */ }
+        if (!usernameHtmlScanned) {
+            usernameHtmlScanned = true;
+            try {
+                const html = document.documentElement.innerHTML;
+                const m1 = html.match(/var\s+username\s*=\s*['"]([^'"]+)['"]/i);
+                if (m1 && isValidUser(m1[1])) return m1[1];
+                const m2 = html.match(/toMyAccount\(\)[^<]*<[^>]*>\s*<strong>([^<]+)</i);
+                if (m2 && isValidUser(m2[1])) return m2[1];
+            } catch (_) { /* ignore */ }
+        }
         return '';
     }
 
@@ -246,6 +262,7 @@
     }
 
     function teardown() {
+        injectReady = false;
         const tab = document.getElementById(TAB_LI_ID);
         if (tab) tab.remove();
         const pane = document.getElementById(PANE_ID);
@@ -268,9 +285,16 @@
         });
     }
 
+    function ourPaneActive() {
+        const pane = document.getElementById(PANE_ID);
+        const tab = document.getElementById(TAB_LI_ID);
+        return !!(pane && pane.classList.contains('active') && tab && tab.classList.contains('active'));
+    }
+
     function showOurPane(tabContent) {
         const pane = document.getElementById(PANE_ID);
         if (!pane || !tabContent) return;
+        if (holdOurs && ourPaneActive()) return;
         hideNativePanes(tabContent);
         pane.classList.add('in', 'active');
         pane.style.display = 'block';
@@ -560,9 +584,10 @@
             if (typeof window[fn] !== 'function') return;
             const orig = window[fn];
             window[fn] = function () {
+                injectReady = false;
                 const out = orig.apply(this, arguments);
-                setTimeout(function () { void boot(); }, 500);
-                setTimeout(function () { void boot(); }, 1200);
+                scheduleBoot(400);
+                scheduleBoot(1200);
                 return out;
             };
             hit = true;
@@ -571,20 +596,23 @@
     }
 
     async function boot() {
+        if (bootInFlight) return;
         if (!onShell()) {
             teardown();
             return;
         }
-        hookDepositLoader();
-        const ok = await checkPaymentHealth();
-        if (!ok) {
-            teardown();
-            return;
-        }
-        const placed = await placeInject();
-        if (placed && holdOurs) {
-            const tabContent = depositTabContent();
-            showOurPane(tabContent);
+        bootInFlight = true;
+        try {
+            hookDepositLoader();
+            const ok = await checkPaymentHealth();
+            if (!ok) {
+                teardown();
+                return;
+            }
+            const placed = await placeInject();
+            if (placed) injectReady = true;
+        } finally {
+            bootInFlight = false;
         }
     }
 
@@ -607,22 +635,19 @@
             box.dataset.ak4dDepObs = '1';
             const depObs = new MutationObserver(function () {
                 if (!onShell() || healthOk !== true) return;
-                void boot();
+                injectReady = false;
+                scheduleBoot(300);
             });
-            depObs.observe(box, { childList: true, subtree: true });
+            depObs.observe(box, { childList: true });
         }
-
-        const obs = new MutationObserver(function () {
-            if (!onShell() || healthOk !== true) return;
-            watchDepositBox();
-            if (depositPills()) void boot();
-        });
-        obs.observe(document.documentElement, { childList: true, subtree: true });
         watchDepositBox();
 
         document.addEventListener('click', function (ev) {
             const dep = ev.target.closest && ev.target.closest('#menu_dashboard_deposit, a[href="#deposit"]');
-            if (dep) setTimeout(function () { holdOurs = true; void boot(); }, 800);
+            if (dep) {
+                holdOurs = true;
+                scheduleBoot(600);
+            }
         }, true);
 
         if (typeof window.toDeposit === 'function' && !window.__ak4dToDepositHooked__) {
@@ -630,17 +655,27 @@
             const origTo = window.toDeposit;
             window.toDeposit = function () {
                 holdOurs = true;
+                injectReady = false;
                 const r = origTo.apply(this, arguments);
-                setTimeout(function () { void boot(); }, 700);
-                setTimeout(function () { void boot(); }, 1500);
+                scheduleBoot(500);
                 return r;
             };
         }
 
-        setInterval(function () {
+        let pollTicks = 0;
+        const pollId = setInterval(function () {
             if (!onShell()) return;
-            void boot();
-        }, 2500);
+            if (injectReady) {
+                clearInterval(pollId);
+                return;
+            }
+            pollTicks++;
+            if (pollTicks > 25) {
+                clearInterval(pollId);
+                return;
+            }
+            scheduleBoot(0);
+        }, 4000);
     }
 
     if (document.readyState === 'loading') {
