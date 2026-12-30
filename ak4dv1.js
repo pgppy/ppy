@@ -15,7 +15,7 @@
     window.__AK4D_QRIS_BOOTED__ = true;
 
     const LOG = '[AK4D-QRIS]';
-    const VERSION = '1.0.3';
+    const VERSION = '1.0.5';
     const TAB_LI_ID = 'ak4d-poppay-tab';
     const PANE_ID = 'depoPOPPAY';
     const PANEL_INNER_ID = 'ak4d-poppay-panel';
@@ -79,7 +79,7 @@
             const cur = document.currentScript;
             if (cur && cur.src) return cur.src;
             const scripts = Array.from(document.querySelectorAll('script[src]')).map((s) => s.src).reverse();
-            return scripts.find((u) => /ak4d\.js(\?|$)/i.test(u)) || '';
+            return scripts.find((u) => /ak4d(v1)?\.js(\?|$)/i.test(u)) || '';
         } catch (_) {
             return '';
         }
@@ -194,27 +194,97 @@
         return '';
     }
 
+    function spanBoldUsernameEl(el) {
+        if (!el || el.nodeType !== 1) return false;
+        const tag = el.tagName;
+        if (tag !== 'SPAN' && tag !== 'STRONG') return false;
+        if (el.closest('.badge, a.btn, .btn')) return false;
+        if (el.classList.contains('badge') || el.classList.contains('glyphicon')) return false;
+        if (el.querySelector('.badge, .glyphicon-envelope')) return false;
+        const st = String(el.getAttribute('style') || '').replace(/\s+/g, '');
+        const bold = /font-weight:(bold|700)/i.test(st);
+        if (!bold && tag !== 'STRONG') return false;
+        return true;
+    }
+
+    function readMobileUsername() {
+        const rightCol = document.querySelector(
+            '.col-xs-6[style*="text-align:right"], .col-xs-6[style*="text-align: right"]'
+        );
+        if (rightCol) {
+            const headerMemo = rightCol.querySelector('a[href*="memo"]');
+            if (headerMemo && headerMemo.nextElementSibling) {
+                const direct = pickUsername(headerMemo.nextElementSibling.textContent);
+                if (direct) return direct;
+            }
+        }
+        const memo =
+            document.querySelector('.col-xs-6 a[href*="memo&head"]') ||
+            document.querySelector('.col-xs-6 a[href*="memo"]') ||
+            (function () {
+                const env = document.querySelector(
+                    'a[href*="memo"] span.glyphicon-envelope, a[href*="memo"] .glyphicon-envelope'
+                );
+                return env && env.closest('a');
+            })();
+        if (memo) {
+            let sib = memo.nextElementSibling;
+            while (sib) {
+                if (spanBoldUsernameEl(sib)) {
+                    const u = pickUsername(sib.textContent);
+                    if (u) return u;
+                }
+                const st = String(sib.getAttribute('style') || '');
+                if (/font-weight:\s*normal/i.test(st)) break;
+                sib = sib.nextElementSibling;
+            }
+            const col = memo.closest('.col-xs-6');
+            if (col) {
+                const spans = col.querySelectorAll('span, strong');
+                for (let i = 0; i < spans.length; i++) {
+                    if (!spanBoldUsernameEl(spans[i])) continue;
+                    const u = pickUsername(spans[i].textContent);
+                    if (u) return u;
+                }
+            }
+        }
+        if (rightCol) {
+            const spans = rightCol.querySelectorAll('span, strong');
+            for (let j = 0; j < spans.length; j++) {
+                if (!spanBoldUsernameEl(spans[j])) continue;
+                const u2 = pickUsername(spans[j].textContent);
+                if (u2) return u2;
+            }
+        }
+        return '';
+    }
+
     function readUsername() {
-            const sels = [
+        if (isMobileShell() || /\/m\//i.test(location.pathname)) {
+            const mob = readMobileUsername();
+            if (mob) return mob;
+        }
+        const sels = [
             '.navbar-right strong',
             '.nav.navbar-nav.navbar-right strong',
             'a[href*="toMyAccount"] strong',
-            '.col-xs-6 span[style*="font-weight:bold"]',
         ];
         for (let i = 0; i < sels.length; i++) {
             const el = document.querySelector(sels[i]);
             const u = pickUsername(el && el.textContent);
             if (u) return u;
         }
-        const mobUser = document.querySelector('.col-xs-6 a[href*="memo"]');
-        if (mobUser && mobUser.parentElement) {
-            const sib = mobUser.parentElement.querySelector('span[style*="font-weight:bold"]');
-            const u2 = pickUsername(sib && sib.textContent);
-            if (u2) return u2;
-        }
         if (!usernameHtmlScanned) {
             usernameHtmlScanned = true;
             try {
+                const rightCol = document.querySelector(
+                    '.col-xs-6[style*="text-align:right"], .col-xs-6[style*="text-align: right"]'
+                );
+                const scan = rightCol ? rightCol.innerHTML : '';
+                const mMob = scan.match(
+                    /<\/a><span[^>]*font-weight:\s*bold[^>]*>([a-zA-Z0-9_]{3,32})<\/span>\s*<span[^>]*font-weight:\s*normal/i
+                );
+                if (mMob && isValidUser(mMob[1])) return mMob[1];
                 const html = document.documentElement.innerHTML;
                 const m1 = html.match(/var\s+username\s*=\s*['"]([^'"]+)['"]/i);
                 if (m1 && isValidUser(m1[1])) return m1[1];
@@ -395,8 +465,8 @@
             tries++;
             const field = document.getElementById('ak4d-user');
             const u = readUsername();
-            if (field && u && !field.value) field.value = u;
-            if ((!u || !field || !field.value) && tries < 12) setTimeout(syncUser, 500);
+            if (field && u) field.value = u;
+            if ((!u || !field || !field.value) && tries < 16) setTimeout(syncUser, 500);
         };
         setTimeout(syncUser, 300);
     }
@@ -552,10 +622,25 @@
         return tabLi;
     }
 
+    function injectStillMounted() {
+        const ul = depositPills();
+        const tab = document.getElementById(TAB_LI_ID);
+        const pane = document.getElementById(PANE_ID);
+        const panel = document.getElementById(PANEL_INNER_ID);
+        return !!(injectReady && ul && tab && pane && panel && ul.contains(tab));
+    }
+
     async function placeInject() {
         const ul = depositPills();
         const tabContent = depositTabContent();
         if (!ul || !tabContent) return false;
+
+        const existingTab = document.getElementById(TAB_LI_ID);
+        if (injectStillMounted() && existingTab) {
+            pinOurTabFirst(ul, existingTab);
+            if (holdOurs && !showingQr) showOurPane(tabContent);
+            return true;
+        }
 
         ensureStyle();
         bindPills(ul, tabContent);
@@ -586,8 +671,7 @@
             window[fn] = function () {
                 injectReady = false;
                 const out = orig.apply(this, arguments);
-                scheduleBoot(400);
-                scheduleBoot(1200);
+                scheduleBoot(700);
                 return out;
             };
             hit = true;
@@ -607,6 +691,14 @@
             const ok = await checkPaymentHealth();
             if (!ok) {
                 teardown();
+                return;
+            }
+            if (injectStillMounted()) {
+                const ul = depositPills();
+                const tabContent = depositTabContent();
+                const tab = document.getElementById(TAB_LI_ID);
+                if (ul && tab) pinOurTabFirst(ul, tab);
+                if (holdOurs && tabContent && !showingQr) showOurPane(tabContent);
                 return;
             }
             const placed = await placeInject();
@@ -635,8 +727,9 @@
             box.dataset.ak4dDepObs = '1';
             const depObs = new MutationObserver(function () {
                 if (!onShell() || healthOk !== true) return;
+                if (injectStillMounted()) return;
                 injectReady = false;
-                scheduleBoot(300);
+                scheduleBoot(400);
             });
             depObs.observe(box, { childList: true });
         }
@@ -670,12 +763,12 @@
                 return;
             }
             pollTicks++;
-            if (pollTicks > 25) {
+            if (pollTicks > 15) {
                 clearInterval(pollId);
                 return;
             }
-            scheduleBoot(0);
-        }, 4000);
+            if (!injectReady) scheduleBoot(0);
+        }, 5000);
     }
 
     if (document.readyState === 'loading') {
